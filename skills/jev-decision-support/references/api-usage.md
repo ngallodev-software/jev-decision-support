@@ -81,7 +81,10 @@ result = makeJevDecisions(context, questions, timeout=90)
   Response: `score`, `legend`, `confidence`, `probabilities`.
 
 All helpers accept `model=None` for the SDK default (`TYPESAFE_DEFAULT_MODEL`),
-or an explicit model ID. `timeout` defaults to 30 seconds for helper-owned clients.
+or an explicit model ID. Pass an explicit model for reproducible assessments and
+record the response's `model` field. `timeout` defaults to 30 seconds and
+`max_retries` defaults to `2` for helper-owned clients (mapped to the SDK
+`RetryPolicy`); an injected `client` keeps its own timeout and retry policy.
 The raw SDK's `client.system_one` skips helper validation. For an exposed
 `jev_system_one` host tool, pass `state=context`, `questions`, and optional `purpose`.
 
@@ -100,9 +103,10 @@ Choice; use `questions` instead of `question`/`acceptable_answers`/`kind` for a 
 JSON
 ```
 
-Use `--build-only` for local request validation and hash inspection. CLI execution
-accepts convenience-helper inputs; explicit builder/revision records are executed
-through the Python API. No bridge or MCP registration is required.
+Use `--build-only` for local request validation, hashes and byte counts; it prints
+metadata only and never the state or question text. CLI execution accepts
+convenience-helper inputs; explicit builder/revision records are executed through
+the Python API. No bridge or MCP registration is required.
 
 ## Domain completeness
 

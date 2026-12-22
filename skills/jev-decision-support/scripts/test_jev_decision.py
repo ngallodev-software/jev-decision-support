@@ -254,6 +254,34 @@ class DecisionCheck(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, "missing or malformed"):
                 self.call(acceptable_answers=["reuse", "replace"])
 
+    def test_unexpected_extra_answer_names_are_rejected(self):
+        response = SimpleNamespace(raw_http_response=httpx2.Response(200, content=json.dumps({
+            "answers": {
+                "decision": self.answer,
+                "extra": {"type": "noul", "noul": 0.5},
+            },
+        })))
+        with patch.object(self.client, "system_one", return_value=response), \
+                self.assertRaisesRegex(ValueError, "answer names do not match"):
+            self.call(acceptable_answers=["reuse", "replace"])
+
+    def test_build_only_prints_metadata_without_state_or_questions(self):
+        request = {
+            "context": "PRIVATE-STATE-MARKER",
+            "question": "PRIVATE-QUESTION-MARKER?",
+            "acceptable_answers": ["reuse", "replace"],
+        }
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch("sys.argv", ["jev_decision.py", "--build-only"]), \
+                patch("sys.stdin", io.StringIO(json.dumps(request))), \
+                redirect_stdout(stdout), redirect_stderr(stderr):
+            self.assertEqual(jev_decision.main(), 0)
+        preview = json.loads(stdout.getvalue())
+        self.assertNotIn("request", preview)
+        self.assertGreater(preview["sizes"]["state_bytes"], 0)
+        self.assertNotIn("PRIVATE", stdout.getvalue())
+        self.assertNotIn("PRIVATE", stderr.getvalue())
+
 
 class BatchCheck(unittest.TestCase):
     QUESTIONS = {
@@ -340,8 +368,13 @@ class BatchCheck(unittest.TestCase):
         with patch.dict(os.environ, {"TYPESAFE_API_KEY": "offline-test"}), \
                 patch("typesafe_sdk.TypeSafeClient") as owned:
             owned.return_value.__enter__.return_value = self.client
-            makeJevDecisions("x", self.QUESTIONS, timeout=90)
-            owned.assert_called_once_with(timeout=90)
+            makeJevDecisions("x", self.QUESTIONS, timeout=90, max_retries=1)
+            owned.assert_called_once()
+            kwargs = owned.call_args.kwargs
+            self.assertEqual(kwargs["timeout"], 90)
+            self.assertEqual(kwargs["retry"].max_retries, 1)
+        with self.assertRaises(ValueError):
+            makeJevDecisions("x", self.QUESTIONS, client=self.client, max_retries=-1)
 
     def test_cli_routes_questions_to_batch(self):
         request = {"context": "x", "questions": self.QUESTIONS}

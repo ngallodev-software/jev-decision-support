@@ -246,10 +246,16 @@ def _validate_answer(kind, criteria, answer):
         raise ValueError("Jev returned a score outside the rubric")
 
 
-def executeJevRequest(built, *, client=None, timeout=30):
+def _validate_max_retries(max_retries):
+    if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
+        raise ValueError("max_retries must be a non-negative integer")
+
+
+def executeJevRequest(built, *, client=None, timeout=30, max_retries=2):
     """Execute a previously built request after re-verifying its immutable identity."""
     if not isinstance(built, dict) or not isinstance(built.get("request"), dict):
         raise ValueError("built Jev request must be a builder record")
+    _validate_max_retries(max_retries)
     request = built["request"]
     if set(request) != {"state", "questions", "model"}:
         raise ValueError("built Jev request has an invalid provider request shape")
@@ -263,17 +269,20 @@ def executeJevRequest(built, *, client=None, timeout=30):
     }
     if any(built.get(name) != value for name, value in expected.items()):
         raise ValueError("built Jev request changed after validation")
-    return _send_built_request(built, client, timeout)
+    return _send_built_request(built, client, timeout, max_retries)
 
 
-def _send_built_request(built, client, timeout):
+def _send_built_request(built, client, timeout, max_retries):
     request = built["request"]
     if client is None:
         if not os.environ.get("TYPESAFE_API_KEY"):
             raise RuntimeError("TYPESAFE_API_KEY is not set")
-        from typesafe_sdk import TypeSafeClient
-        with TypeSafeClient(timeout=timeout) as owned_client:
-            return _send_built_request(built, owned_client, timeout)
+        from typesafe_sdk import RetryPolicy, TypeSafeClient
+        with TypeSafeClient(
+            timeout=timeout,
+            retry=RetryPolicy(max_retries=max_retries),
+        ) as owned_client:
+            return _send_built_request(built, owned_client, timeout, max_retries)
 
     response = client.system_one(
         state=request["state"],
@@ -282,35 +291,45 @@ def _send_built_request(built, client, timeout):
     )
     result = response.raw_http_response.json()
     answers = result.get("answers") if isinstance(result, dict) else None
-    if not isinstance(answers, dict):
+    if not isinstance(answers, dict) or any(
+        name not in answers for name in request["questions"]
+    ):
         raise ValueError("Jev returned missing or malformed answer data")
+    if set(answers) != set(request["questions"]):
+        raise ValueError("Jev answer names do not match the request")
     for name, spec in request["questions"].items():
         _validate_answer(spec["type"], spec.get("criteria"), answers.get(name))
     return result
 
 
-def _decide(context, specs, model, client, timeout):
+def _decide(context, specs, model, client, timeout, max_retries=2):
     """Compatibility path: build, send one system_one call, validate every answer."""
     built = buildJevRequest(context, specs, model=model)
-    return executeJevRequest(built, client=client, timeout=timeout)
+    return executeJevRequest(
+        built,
+        client=client,
+        timeout=timeout,
+        max_retries=max_retries,
+    )
 
 
 def makeJevDecision(context, question, acceptable_answers=None, *, kind="choice",
-                    model=None, client=None, timeout=30):
+                    model=None, client=None, timeout=30, max_retries=2):
     """Return the API result set; raise on invalid input, failure, or invalid evidence.
 
     Choice accepts {id: description} or a list of unique IDs. Score accepts an
     ordered list of 2–10 descriptions. Noul optionally accepts
     {"true": ..., "false": ...} criteria clarifying the proposition.
+    max_retries applies only when the helper creates its own SDK client.
     """
     spec = _build_spec(kind, question, acceptable_answers)
-    return _decide(context, {"decision": spec}, model, client, timeout)
+    return _decide(context, {"decision": spec}, model, client, timeout, max_retries)
 
 
-def makeJevDecisions(context, questions, *, model=None, client=None, timeout=30):
+def makeJevDecisions(context, questions, *, model=None, client=None, timeout=30, max_retries=2):
     """Ask several independent questions over one context in a single call."""
     specs = _normalize_questions(questions)
-    return _decide(context, specs, model, client, timeout)
+    return _decide(context, specs, model, client, timeout, max_retries)
 
 
 def main():
@@ -353,7 +372,9 @@ def main():
                     previous_decision_sha256=request.get("previous_decision_sha256"),
                     change_reason=request.get("change_reason"),
                 )
-            print(json.dumps(built, allow_nan=False))
+            # Metadata only: never print the projected state or question text.
+            preview = {key: value for key, value in built.items() if key != "request"}
+            print(json.dumps(preview, allow_nan=False))
         else:
             result = (makeJevDecisions if "questions" in request else makeJevDecision)(**request)
             print(json.dumps(result, allow_nan=False))

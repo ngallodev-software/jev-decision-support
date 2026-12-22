@@ -58,8 +58,11 @@ Installation prepares an isolated runtime. Resolve paths relative to this file:
 <skill-dir>/.venv/bin/python <skill-dir>/scripts/jev_decision.py
 ```
 
-The CLI reads JSON from stdin or a filename; `--build-only` validates without
-sending. If `.venv` is missing, installation is incomplete; the repository-level
+The CLI reads JSON from stdin or a filename; `--build-only` validates and prints
+metadata only (hashes and byte counts, never state or question text) without
+sending. Helper-owned clients default to `timeout=30` and `max_retries=2`; pass
+an explicit model for reproducible assessments and record the returned model.
+If `.venv` is missing, installation is incomplete; the repository-level
 `install.sh` prepares it. Do not install dependencies into the project being edited.
 
 Authentication uses `TYPESAFE_API_KEY`. Never print it or include it in context,
